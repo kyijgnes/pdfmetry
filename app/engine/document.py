@@ -5,6 +5,7 @@ pages.py·annots.py 같은 엔진 형제 모듈은 `doc.fitz` 로 바로 다룬�
 """
 from __future__ import annotations
 
+import itertools
 import math
 import os
 import re
@@ -253,6 +254,62 @@ def _unmangle(s: str) -> str:
         return s
 
 
+_store_owner = 0              # 마지막으로 MuPDF 캐시를 쓴 fitz 문서의 표(_pdfapp_store)
+_store_guard = threading.Lock()
+_store_tags = itertools.count(1)
+
+
+def claim_store(d: fitz.Document) -> None:
+    """d 를 쓰기 전에 부른다. 직전에 다른 문서가 캐시를 썼으면 MuPDF 캐시를 비운다.
+    MuPDF 캐시는 문서가 달라도 객체 번호가 같으면 같은 항목으로 본다. 다른 문서의 같은 번호 객체(팔레트 등)가
+    남아 있으면 그것을 대신 읽어, 1비트 Indexed 스캔 그림이 흑백이 뒤집혀 검은 띠로 그려졌다(12-09, PyMuPDF 1.27.2.3).
+    되돌리기로 바꿔 끼운 문서도 새 문서로 본다."""
+    global _store_owner
+    tag = getattr(d, "_pdfapp_store", 0)
+    if not tag:
+        tag = next(_store_tags)
+        d._pdfapp_store = tag
+    if tag == _store_owner:
+        return
+    with _store_guard:
+        if tag != _store_owner:
+            fitz.TOOLS.store_shrink(100)
+            _store_owner = tag
+
+
+class DocLock:
+    """Document.lock: RLock 에 잡을 때마다 claim_store 를 붙인 것. 문서를 만지는 일은 모두 이 잠금을 거친다."""
+
+    def __init__(self, doc: "Document"):
+        self._lock = threading.RLock()
+        self._doc = doc
+
+    def _claim(self):
+        d = getattr(self._doc, "fitz", None)
+        if d is not None and not d.is_closed:
+            claim_store(d)
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        ok = self._lock.acquire(blocking, timeout)
+        if ok:
+            try:
+                self._claim()
+            except Exception:
+                self._lock.release()
+                raise
+        return ok
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
 class Document:
     """열린 PDF 하나. 모든 바꾸기는 `snapshot()` 뒤에 한다(되돌리기)."""
 
@@ -262,7 +319,7 @@ class Document:
         self._undo: list[bytes] = []
         self._redo: list[bytes] = []
         self.modified = False
-        self.lock = threading.RLock()
+        self.lock = DocLock(self)
         self.password = password
         self.hidden_layers: set[str] = set()  # 화면에서 끈 레이어 이름(보기 설정, 파일은 그대로)
         self.dedupe = False  # 다른 PDF 를 끼웠다: 저장할 때 같은 객체를 합친다(garbage=3)
@@ -329,7 +386,7 @@ class Document:
         self.fitz = fitz.open("pdf", data)
         self._undo, self._redo = [], []
         self.modified = True
-        self.lock = threading.RLock()
+        self.lock = DocLock(self)
         self.password = None
         self.hidden_layers = set()
         self.dedupe = False
@@ -344,7 +401,7 @@ class Document:
             self.fitz.new_page(width=width, height=height)
         self._undo, self._redo = [], []
         self.modified = True
-        self.lock = threading.RLock()
+        self.lock = DocLock(self)
         self.password = None
         self.hidden_layers = set()
         self.dedupe = False
