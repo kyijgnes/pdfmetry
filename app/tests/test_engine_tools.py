@@ -197,33 +197,52 @@ def test_compress_bitonal_and_not_smaller(tmp_path):
 def test_compress_same_content_is_not_smaller_whatever_the_id(tmp_path, monkeypatch):
     """이미 다 줄인 문서를 다시 압축하면 내용은 그대로인데 저장 때마다 새로 뽑는 /ID 표기 길이만 달라진다.
     그 몇 바이트로 「줄었다」·「못 줄였다」 가 갈리면 안 된다(전체 시험에서 가끔 NotSmaller 가 안 나던 원인)."""
-    import re
-
     d = make_doc()
     first = str(tmp_path / "a.pdf")
     tools.compress(d, first, level="low")
     d.close()
-    raw = open(first, "rb").read()
-    m = re.search(rb"/ID\s*\[\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*\]", raw)
-    assert m, "저장한 파일에 /ID 가 없다"
-    longest = len(raw) - len(m.group(2)) + 34   # 둘째 /ID 가 가장 길게(16진수 34바이트) 적혔을 때의 크기
+    for k in range(3):   # 글꼴·내용 정리로 한두 바이트 더 주는 것이 끝날 때까지(더 못 줄이는 문서로 만든다)
+        a = fitz.open(first)
+        try:
+            tools.compress(a, str(tmp_path / f"a{k}.pdf"), level="low", before=os.path.getsize(first))
+            first = str(tmp_path / f"a{k}.pdf")
+        except tools.NotSmaller:
+            break
+        finally:
+            a.close()
+    else:
+        pytest.fail("세 번 압축해도 계속 줄어든다")
+    m = tools._ID_RE.search(open(first, "rb").read())
+    assert m and len(m.group(1)) == 34, "첫 저장의 둘째 /ID 가 16진수가 아니다(시험 전제)"
+    real_save = fitz.Document.save
+
+    def short_id_save(self, path, *a, **k):
+        """MuPDF 가 새 /ID 를 짧은 글자열로 적은 경우를 흉내 낸다(trailer 는 xref 뒤라 자리표가 안 깨진다)."""
+        real_save(self, path, *a, **k)
+        if not isinstance(path, str):   # tobytes 는 그대로
+            return
+        raw = open(path, "rb").read()
+        k2 = list(tools._ID_RE.finditer(raw))[-1]
+        with open(path, "wb") as f:
+            f.write(raw[:k2.start(1)] + b"(AAAAAAAAAAAAAAAA)" + raw[k2.end(1):])
+    monkeypatch.setattr(fitz.Document, "save", short_id_save)
     a = fitz.open(first)
     out = str(tmp_path / "again.pdf")
-    real = os.path.getsize
-    for id_len in (18, 26, 34):   # 다시 저장한 쪽의 /ID 가 가장 짧게 ~ 가장 길게 적힌 경우
-        def fake(path, _n=id_len):
-            size = real(path)
-            if str(path).endswith(".rpdf-tmp"):
-                tmp = open(path, "rb").read()
-                k = re.search(rb"/ID\s*\[\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*\]", tmp)
-                size = size - len(k.group(2)) + _n
-            return size
-        monkeypatch.setattr(tools.os.path, "getsize", fake)
-        with pytest.raises(tools.NotSmaller):
-            tools.compress(a, out, level="low", before=longest)
-        monkeypatch.setattr(tools.os.path, "getsize", real)
-        assert not os.path.exists(out) and not os.path.exists(out + ".rpdf-tmp")
+    with pytest.raises(tools.NotSmaller):   # 고치기 전에는 16바이트 작은 again.pdf 를 「압축됨」 으로 남겼다
+        tools.compress(a, out, level="low", before=os.path.getsize(first))
+    assert not os.path.exists(out) and not os.path.exists(out + ".rpdf-tmp")
     a.close()
+
+
+def test_id_pad(tmp_path):
+    p = str(tmp_path / "t.bin")
+    for second, pad in ((b"<" + b"AB" * 16 + b">", 0), (b"(AAAAAAAAAAAAAAAA)", 16), (b"(a\\)b\\\\cdefghijklmn)", 14)):
+        with open(p, "wb") as f:
+            f.write(b"trailer\n<</Size 8/Root 1 0 R/ID[<" + b"0" * 32 + b">" + second + b"]>>\nstartxref\n9\n%%EOF\n")
+        assert tools._id_pad(p) == pad
+    with open(p, "wb") as f:
+        f.write(b"trailer\n<</Size 8/Root 1 0 R>>\n%%EOF\n")
+    assert tools._id_pad(p) == 0
 
 
 def test_flatten(doc, tmp_path):
