@@ -194,37 +194,43 @@ def test_compress_bitonal_and_not_smaller(tmp_path):
     assert not os.path.exists(small) and not os.path.exists(small + ".rpdf-tmp")
 
 
+def _write_id2(path: str, token: bytes) -> None:
+    """파일의 trailer /ID 둘째 값을 token 으로 바꿔 적는다(trailer 는 xref 뒤라 자리표가 안 깨진다)."""
+    raw = open(path, "rb").read()
+    m = list(tools._ID_RE.finditer(raw))[-1]
+    with open(path, "wb") as f:
+        f.write(raw[:m.start(1)] + token + raw[m.end(1):])
+
+
 def test_compress_same_content_is_not_smaller_whatever_the_id(tmp_path, monkeypatch):
     """이미 다 줄인 문서를 다시 압축하면 내용은 그대로인데 저장 때마다 새로 뽑는 /ID 표기 길이만 달라진다.
-    그 몇 바이트로 「줄었다」·「못 줄였다」 가 갈리면 안 된다(전체 시험에서 가끔 NotSmaller 가 안 나던 원인)."""
+    그 몇 바이트로 「줄었다」·「못 줄였다」 가 갈리면 안 된다(전체 시험에서 가끔 NotSmaller 가 안 나던 원인).
+    MuPDF 가 뽑는 /ID 는 무작위라, 시험은 파일마다 둘째 /ID 를 직접 바꿔 적어 길이를 고정한다."""
+    long_id = b"<" + b"AB" * 16 + b">"   # 가장 길게 적힌 꼴(16진수 34바이트)
     d = make_doc()
     first = str(tmp_path / "a.pdf")
     tools.compress(d, first, level="low")
     d.close()
+    _write_id2(first, long_id)
     for k in range(3):   # 글꼴·내용 정리로 한두 바이트 더 주는 것이 끝날 때까지(더 못 줄이는 문서로 만든다)
         a = fitz.open(first)
         try:
             tools.compress(a, str(tmp_path / f"a{k}.pdf"), level="low", before=os.path.getsize(first))
             first = str(tmp_path / f"a{k}.pdf")
+            _write_id2(first, long_id)
         except tools.NotSmaller:
             break
         finally:
             a.close()
     else:
         pytest.fail("세 번 압축해도 계속 줄어든다")
-    m = tools._ID_RE.search(open(first, "rb").read())
-    assert m and len(m.group(1)) == 34, "첫 저장의 둘째 /ID 가 16진수가 아니다(시험 전제)"
     real_save = fitz.Document.save
 
     def short_id_save(self, path, *a, **k):
-        """MuPDF 가 새 /ID 를 짧은 글자열로 적은 경우를 흉내 낸다(trailer 는 xref 뒤라 자리표가 안 깨진다)."""
+        """MuPDF 가 새 /ID 를 가장 짧은 글자열(18바이트)로 적은 경우를 흉내 낸다."""
         real_save(self, path, *a, **k)
-        if not isinstance(path, str):   # tobytes 는 그대로
-            return
-        raw = open(path, "rb").read()
-        k2 = list(tools._ID_RE.finditer(raw))[-1]
-        with open(path, "wb") as f:
-            f.write(raw[:k2.start(1)] + b"(AAAAAAAAAAAAAAAA)" + raw[k2.end(1):])
+        if isinstance(path, str):   # tobytes 는 그대로
+            _write_id2(path, b"(AAAAAAAAAAAAAAAA)")
     monkeypatch.setattr(fitz.Document, "save", short_id_save)
     a = fitz.open(first)
     out = str(tmp_path / "again.pdf")
