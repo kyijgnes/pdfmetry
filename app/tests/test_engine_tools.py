@@ -194,6 +194,38 @@ def test_compress_bitonal_and_not_smaller(tmp_path):
     assert not os.path.exists(small) and not os.path.exists(small + ".rpdf-tmp")
 
 
+def test_compress_same_content_is_not_smaller_whatever_the_id(tmp_path, monkeypatch):
+    """이미 다 줄인 문서를 다시 압축하면 내용은 그대로인데 저장 때마다 새로 뽑는 /ID 표기 길이만 달라진다.
+    그 몇 바이트로 「줄었다」·「못 줄였다」 가 갈리면 안 된다(전체 시험에서 가끔 NotSmaller 가 안 나던 원인)."""
+    import re
+
+    d = make_doc()
+    first = str(tmp_path / "a.pdf")
+    tools.compress(d, first, level="low")
+    d.close()
+    raw = open(first, "rb").read()
+    m = re.search(rb"/ID\s*\[\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*\]", raw)
+    assert m, "저장한 파일에 /ID 가 없다"
+    longest = len(raw) - len(m.group(2)) + 34   # 둘째 /ID 가 가장 길게(16진수 34바이트) 적혔을 때의 크기
+    a = fitz.open(first)
+    out = str(tmp_path / "again.pdf")
+    real = os.path.getsize
+    for id_len in (18, 26, 34):   # 다시 저장한 쪽의 /ID 가 가장 짧게 ~ 가장 길게 적힌 경우
+        def fake(path, _n=id_len):
+            size = real(path)
+            if str(path).endswith(".rpdf-tmp"):
+                tmp = open(path, "rb").read()
+                k = re.search(rb"/ID\s*\[\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*(<[0-9A-Fa-f]*>|\((?:\\.|[^\\)])*\))\s*\]", tmp)
+                size = size - len(k.group(2)) + _n
+            return size
+        monkeypatch.setattr(tools.os.path, "getsize", fake)
+        with pytest.raises(tools.NotSmaller):
+            tools.compress(a, out, level="low", before=longest)
+        monkeypatch.setattr(tools.os.path, "getsize", real)
+        assert not os.path.exists(out) and not os.path.exists(out + ".rpdf-tmp")
+    a.close()
+
+
 def test_flatten(doc, tmp_path):
     if not hasattr(fitz.Document, "bake"):
         pytest.skip("bake 없음")

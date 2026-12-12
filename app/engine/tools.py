@@ -140,6 +140,10 @@ class NotSmaller(EngineError):
 
 
 NOT_SMALLER = "이 PDF의 크기가 최대한으로 축소되었으며 더 이상 축소할 수 없습니다."
+# 저장할 때마다 MuPDF 가 trailer /ID 둘째 값을 새로 뽑고, 그 값에 따라 16진수(34바이트)나 글자열(18바이트부터)로 적는다.
+# 그래서 내용이 똑같아도 파일 크기가 몇 바이트씩 흔들린다. 이만큼 안에서 줄어든 것은 줄어든 것으로 치지 않는다
+# (이미 다 줄인 문서를 다시 압축하면 스무 번에 한 번쯤 1~4바이트 작은 파일을 「압축됨」 으로 남겼다).
+SIZE_NOISE = 64
 # 사용자 지정 창에서 고르는 해상도(dpi). 중간 단계 기본 120 도 목록에 둔다(없으면 그대로 확인해도 값이 바뀐다)
 CUSTOM_DPIS = (72, 96, 120, 144, 150, 300, 400, 600)
 # 해상도 → JPEG 품질: 「해상도 ≥ 지정값」 인 첫 줄의 품질, 없으면 100
@@ -219,7 +223,7 @@ def compress(doc: fitz.Document, out_path: str, level: str = "high",
     finally:
         work.close()
     after = os.path.getsize(tmp)
-    if after >= before:  # 커진 파일을 「압축」 이라고 남기지 않는다
+    if after + SIZE_NOISE >= before:  # 커진 파일·/ID 표기 차이만큼만 작은 파일을 「압축」 이라고 남기지 않는다
         os.remove(tmp)
         raise NotSmaller(NOT_SMALLER)
     os.replace(tmp, out_path)
