@@ -286,6 +286,8 @@ def test_click_and_drag_place_stamp(win):
 def test_measure_tool_uses_settings(win):
     win.open_path(_pdf()); pump(0.2)
     t = win.cur(); v = t.viewer
+    # 창 맞추기 배율에서는 정수 픽셀로 깎인 클릭이 2cm 를 1pt 넘게 틀리게 잰다. 1cm = 40px 로 못박는다
+    v.set_zoom_mode("fixed"); v.set_zoom(40 / CM); pump(0.02)
     win.prefs["measure"] = {"doc": 2, "doc_unit": "cm", "real": 1, "real_unit": "m", "label": "벽",
                             "snap": {"end": False, "mid": False}}
     win.on_tool("m_distance")
