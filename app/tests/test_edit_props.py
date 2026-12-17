@@ -165,6 +165,12 @@ def _mouse(v, kind, page_pt: fitz.Point, page: int = 0):
     pump(0.02)
 
 
+def _fix_zoom(v, z: float):
+    """창 크기·기본 맞춤에 따라 배율이 바뀌면 정수 픽셀로 깎인 클릭이 쪽 좌표로 1/z pt 씩 어긋난다.
+    좌표를 재는 시험은 배율을 못박아 같은 소수 자리에서 픽셀로 깎이게 한다."""
+    v.set_zoom_mode("fixed"); v.set_zoom(z); pump(0.02)
+
+
 def _edit(win, path):
     win.open_path(path); pump(0.2)
     t = win.cur()
@@ -208,6 +214,7 @@ def test_panel_image_buttons(win):
 
 def test_drag_moves_and_corner_resizes_image(win):
     t = _edit(win, _make()); v = t.viewer
+    _fix_zoom(v, 1.0)   # 정수 쪽 좌표가 정수 픽셀 간격으로 떨어진다
     _mouse(v, "press", fitz.Point(350, 330)); _mouse(v, "move", fitz.Point(360, 340)); _mouse(v, "move", fitz.Point(370, 350))
     _mouse(v, "release", fitz.Point(370, 350))
     assert _near(_img(t.doc)["rect"], (320, 320, 420, 370), tol=0.6)
