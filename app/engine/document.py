@@ -18,6 +18,10 @@ from typing import Callable, Iterable
 
 import fitz  # PyMuPDF
 
+from . import fontfix
+
+fontfix.install()   # 글꼴 속 글리프 표 탓에 딴 글자로 그려지는 것(쪽을 처음 읽을 때 바로잡는다)
+
 MAX_UNDO = 40
 
 
